@@ -300,11 +300,13 @@
             try {
                 await fetch(GOOGLE_SHEET_WEBHOOK_URL, {
                     method: 'POST',
-                    // mode: 'no-cors',       // необходимо для Google Apps Script
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                     body: JSON.stringify(data)
-                });
-                console.log('Данные отправлены в Google Таблицу (статус неизвестен из-за no-cors). data:', data);
+                })
+                .then(res => res.text())
+                .then(result => console.log('Успех:', result))
+                .catch(err => console.error('Ошибка:', err));
+                console.log('Данные отправлены в Google Таблицу:', JSON.stringify(data));
             } catch (e) {
                 console.error('Ошибка отправки в Google Таблицу:', e);
             }

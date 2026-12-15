@@ -237,8 +237,9 @@ class Machine {
 const CELL = 50;
 const MARGIN = 5;
 const MARGIN_O = 10;
-const TIME_STEP = 500;
-const TIME_STEP_FAST = 100;
+const TIME_STEP = 400;
+const TIME_STEP_FAST = 80;
+const AUTOSAVE_PERIOD = 10000;
 const STORAGE_CODE = 'robot_code_v1';
 const STORAGE_FIELD = 'robot_field_v1';
 
@@ -272,9 +273,10 @@ const btnReset = document.getElementById('btnReset');
 const btnCopyField = document.getElementById('btnCopyField');
 const btnPasteField = document.getElementById('btnPasteField');
 const btnRotate = document.getElementById('btnRotate');
-const chkFast = document.getElementById('chkFast');
+const btnFast = document.getElementById('btnFast');
 
 let code = null;
+let codeDirty = false;
 let field = null;
 let M = null;
 let playbackOn = false;
@@ -345,9 +347,12 @@ function parseFieldText(text) {
 
   const bodyLines = lines.slice(1).filter(l => l.trim() !== '');
   if (bodyLines.length === 0) throw new Error('Нет строк поля');
-  const n = bodyLines.length;
+
+  // все строки должны быть одинаковой длины
+  const width = bodyLines[0].length;
+  if (width === 0) throw new Error('Пустая строка поля');
   for (const l of bodyLines) {
-    if (l.length !== n) throw new Error(`Строка должна быть длины ${n}`);
+    if (l.length !== width) throw new Error(`Все строки должны быть длины ${width}`);
     for (const c of l) {
       if ('SEXO.'.indexOf(c) === -1) throw new Error(`Недопустимый символ "${c}"`);
     }
@@ -464,18 +469,37 @@ function drawRobot() {
   if (!M) return;
   const c = cellCenter(M.x, M.y);
   const s = CELL / 2 - MARGIN_O;
+
+  // квадрат корпуса
   ctx.fillStyle = '#27ae60';
   ctx.fillRect(c.x - s, c.y - s, s * 2, s * 2);
   ctx.strokeStyle = '#1e8449';
   ctx.lineWidth = 2;
   ctx.strokeRect(c.x - s, c.y - s, s * 2, s * 2);
 
+  // "носик": треугольник в локальных координатах (вперёд = +X),
+  // затем поворачиваем в соответствии с направлением робота
+  const tipX = s * 0.9, tipY = 0;
+  const baseX = s * 0.3, baseY = s * 0.55;
+
+  // матрица поворота из локальных (lx, ly) в экранные (x, y)
+  // dirX, dirY — единичный вектор "вперёд" робота
+  // перпендикуляр вправо = (-dirY, dirX)
+  function localToScreen(lx, ly) {
+    return {
+      x: c.x + lx * M.dirX + ly * (-M.dirY),
+      y: c.y + lx * M.dirY + ly * M.dirX
+    };
+  }
+
+  const pTip = localToScreen(tipX, tipY);
+  const pL = localToScreen(baseX, -baseY);
+  const pR = localToScreen(baseX, baseY);
+
   ctx.beginPath();
-  ctx.moveTo(c.x + M.dirX * s, c.y + M.dirY * s);
-  ctx.lineTo(c.x + M.dirX * s - M.dirY * s * 0.45 - M.dirX * s * 0.35,
-             c.y + M.dirY * s + M.dirX * s * 0.45 - M.dirY * s * 0.35);
-  ctx.lineTo(c.x + M.dirX * s + M.dirY * s * 0.45 - M.dirX * s * 0.35,
-             c.y + M.dirY * s - M.dirX * s * 0.45 - M.dirY * s * 0.35);
+  ctx.moveTo(pTip.x, pTip.y);
+  ctx.lineTo(pL.x, pL.y);
+  ctx.lineTo(pR.x, pR.y);
   ctx.closePath();
   ctx.fillStyle = '#145a32';
   ctx.fill();
@@ -489,25 +513,35 @@ function renderCodeLines() {
   codeLinesDiv.innerHTML = '';
   codeLineEls = {};
   if (!code) return;
-  const flat = [];
+
+  const srcLines = codeArea.value.split(/\r?\n/);
+  const activeLines = new Map(); // codeLine -> {cmd, args}
+
   function walk(block, indent) {
     for (const c of block) {
-      flat.push({ c: c, indent: indent });
+      activeLines.set(c.codeLine, { cmd: c.cmd, args: c.args, indent });
       if (c.block) walk(c.block, indent + 2);
     }
   }
   walk(code.block, 0);
-  flat.sort((a, b) => a.c.codeLine - b.c.codeLine);
-  for (const item of flat) {
-    const c = item.c;
-    const indent = item.indent;
+
+  for (let i = 0; i < srcLines.length; i++) {
     const el = document.createElement('div');
     el.className = 'code-line';
-    el.dataset.line = c.codeLine;
-    const num = String(c.codeLine + 1).padStart(2, '0');
-    el.textContent = num + ': ' + ' '.repeat(indent) + c.cmd + (c.args ? ':' : '') + ' ' + c.args;
+    el.dataset.line = i;
+
+    const num = String(i + 1).padStart(2, '0');
+    const info = activeLines.get(i);
+
+    if (info) {
+      el.textContent = num + ': ' + ' '.repeat(info.indent) + info.cmd +
+                       (info.args ? ':' : '') + ' ' + info.args;
+    } else {
+      el.textContent = num + ': ' + srcLines[i];
+    }
+
     codeLinesDiv.appendChild(el);
-    codeLineEls[c.codeLine] = el;
+    codeLineEls[i] = el;
   }
 }
 
@@ -551,13 +585,19 @@ function updateTrace() {
 
 /* ---------- Инициализация ВМ ---------- */
 function compileCode() {
-  code = new Code(codeArea.value);
-  renderCodeLines();
+  try {
+    code = new Code(codeArea.value);
+  } catch(e) {
+    statusDiv.textContent = 'Ошибка в программе: ' + e.message;
+    statusDiv.classList.add('error');
+    code = new Code('');
+  }
+  codeDirty = false
   hilitedLine = null;
+  renderCodeLines();
 }
 
 function initMachine() {
-  if (!code) compileCode();
   M = new Machine(code, field);
   robotTrace = [];
   lastRobotPos = { x: M.x, y: M.y, dx: M.dirX, dy: M.dirY };
@@ -580,43 +620,69 @@ function executeOneStep() {
 function tick() {
   if (playbackOn && M && M.isRunning) {
     executeOneStep();
-    if (!M.isRunning) {
-      playbackOn = false;
-      btnStartStop.textContent = '▶ Пуск';
-      btnStartStop.classList.remove('active');
-    }
+    if (!M.isRunning)
+      stopPlayback();
   }
-  const delay = chkFast.checked ? TIME_STEP_FAST : TIME_STEP;
+  const delay = btnFast.classList.contains('active') ? TIME_STEP_FAST : TIME_STEP;
   timerId = setTimeout(tick, delay);
 }
 
 /* ---------- Кнопки ---------- */
+function stopPlayback() {
+  playbackOn = false;
+  btnStartStop.textContent = '▶ Пуск';
+  btnStartStop.classList.remove('active');
+  setCodeReadonly(false);
+}
+
+function startPlayback() {
+  playbackOn = true;
+  btnStartStop.textContent = '⏸ Пауза';
+  btnStartStop.classList.add('active');
+  setCodeReadonly(true);
+}
+
+function setCodeReadonly(ro) {
+  codeArea.readOnly = ro;
+  if (ro) codeArea.blur(); // снять фокус, чтобы было видно, что редактировать нельзя
+}
+
+codeArea.addEventListener('input', function() { codeDirty = true; });
+
+btnFast.addEventListener('click', function () {
+  btnFast.classList.toggle('active');
+});
+
 btnStartStop.addEventListener('click', function () {
   if (!M) initMachine();
-  playbackOn = !playbackOn;
-  btnStartStop.textContent = playbackOn ? '⏸ Пауза' : '▶ Пуск';
-  btnStartStop.classList.toggle('active', playbackOn);
+
+  if (playbackOn)
+    stopPlayback();
+  else {
+    if (codeDirty)
+      doReset()
+
+    startPlayback();
+  }
 });
 
 btnStep.addEventListener('click', function () {
   if (!M) initMachine();
-  playbackOn = false;
-  btnStartStop.textContent = '▶ Пуск';
-  btnStartStop.classList.remove('active');
+  if (playbackOn)
+    return;
+
+  if (codeDirty)
+      doReset()
+
+  playbackOn = true;
   executeOneStep();
+  playbackOn = false;
 });
 
-function doReset() {
-  playbackOn = false;
-  btnStartStop.textContent = '▶ Пуск';
-  btnStartStop.classList.remove('active');
-  try {
-    compileCode();
-  } catch (e) {
-    statusDiv.textContent = 'Ошибка в программе: ' + e.message;
-    statusDiv.classList.add('error');
-    return;
-  }
+function doReset()
+{
+  stopPlayback();
+  compileCode();
   initMachine();
 }
 
@@ -632,35 +698,143 @@ btnRotate.addEventListener('click', function () {
   saveToStorage();
 });
 
-/* ---------- Клик по роботу — поворот ---------- */
-canvas.addEventListener('click', function (ev) {
-  if (!M) return;
-  const rect = canvas.getBoundingClientRect();
-  const mx = ev.clientX - rect.left;
-  const my = ev.clientY - rect.top;
+/* ---------- Попадание в робота ---------- */
+function pointInRobot(mx, my) {
+  if (!M) return false;
   const rx = M.x * CELL + CELL / 2;
   const ry = M.y * CELL + CELL / 2;
   const s = CELL / 2;
-  if (Math.abs(mx - rx) <= s && Math.abs(my - ry) <= s) {
+  return Math.abs(mx - rx) <= s && Math.abs(my - ry) <= s;
+}
+
+/* ---------- Клик/перетаскивание робота ---------- */
+let dragState = null; // {offsetX, offsetY} — смещение точки захвата от центра робота
+
+canvas.addEventListener('mousedown', function (ev) {
+  if (!M || ev.button !== 0) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+  if (!pointInRobot(mx, my)) return;
+
+  // запоминаем смещение курсора относительно центра робота,
+  // чтобы при перетаскивании робот не "прыгал" под курсор
+  const rx = M.x * CELL + CELL / 2;
+  const ry = M.y * CELL + CELL / 2;
+  dragState = { offsetX: mx - rx, offsetY: my - ry };
+  canvas.style.cursor = 'grabbing';
+});
+
+canvas.addEventListener('mousemove', function (ev) {
+  if (!dragState || !M)
+    return;
+
+  //if (M.isRunning)
+  //  return;
+
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+
+  // координаты центра робота с учётом смещения захвата
+  const cx = mx - dragState.offsetX;
+  const cy = my - dragState.offsetY;
+
+  // переводим в индекс клетки и зажимаем в границы поля
+  let nx = Math.floor(cx / CELL);
+  let ny = Math.floor(cy / CELL);
+  if (nx < 0) nx = 0;
+  if (ny < 0) ny = 0;
+  if (nx >= field.width) nx = field.width - 1;
+  if (ny >= field.height) ny = field.height - 1;
+
+  // нельзя ставить робота на стену
+  if (field.field[nx + ',' + ny] === 'X')
+    return;
+
+  if (nx === M.x && ny === M.y)
+    return;
+
+  field.start = { x: nx, y: ny };
+  M.x = nx;
+  M.y = ny;
+  robotTrace = [];
+  lastRobotPos = { x: M.x, y: M.y, dx: M.dirX, dy: M.dirY };
+  drawField();
+  updateStatus();
+});
+
+canvas.addEventListener('mouseup', function (ev) {
+  if (!dragState) return;
+  dragState = null;
+  canvas.style.cursor = 'pointer';
+  if (M) {
+    // сохраняем новое положение робота в localStorage
+    saveToStorage();
+  }
+});
+
+// если курсор ушёл с канваса — тоже завершаем перетаскивание
+canvas.addEventListener('mouseleave', function () {
+  if (dragState) {
+    dragState = null;
+    canvas.style.cursor = 'pointer';
+    if (M) saveToStorage();
+  }
+});
+
+/* ---------- Клик по роботу — поворот ---------- */
+// Клик без перемещения (mousedown + mouseup на том же месте) вращает робота.
+// Чтобы отличить клик от перетаскивания, запоминаем позицию на mousedown.
+let clickCandidate = null;
+
+canvas.addEventListener('mousedown', function (ev) {
+  if (!M || ev.button !== 0)
+    return;
+
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+  if (pointInRobot(mx, my)) {
+    clickCandidate = { x: mx, y: my };
+  }
+});
+
+canvas.addEventListener('mouseup', function (ev) {
+  if (!M || !clickCandidate) return;
+  const rect = canvas.getBoundingClientRect();
+  const mx = ev.clientX - rect.left;
+  const my = ev.clientY - rect.top;
+  const dx = mx - clickCandidate.x;
+  const dy = my - clickCandidate.y;
+  // если курсор почти не сдвинулся — это клик, поворачиваем
+  if (Math.abs(dx) < 3 && Math.abs(dy) < 3) {
     const ndx = -M.dirY, ndy = M.dirX;
     M.dirX = ndx; M.dirY = ndy;
     lastRobotPos = { x: M.x, y: M.y, dx: M.dirX, dy: M.dirY };
+    field.startDir = [this.dirX, this.dirY]
     drawField();
     updateStatus();
     saveToStorage();
   }
+  clickCandidate = null;
 });
 
 /* ---------- ПКМ по клетке — стена вкл/выкл ---------- */
 canvas.addEventListener('contextmenu', function (ev) {
   ev.preventDefault();
-  if (!M) return;
+  if (!M)
+    return;
+
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left;
   const my = ev.clientY - rect.top;
   const cx = Math.floor(mx / CELL);
   const cy = Math.floor(my / CELL);
-  if (cx < 0 || cy < 0 || cx >= field.width || cy >= field.height) return;
+  if (cx < 0 || cy < 0 || cx >= field.width || cy >= field.height)
+    return;
+  if (M.x === cx && M.y === cy) // нельзя ставить стену на клетку с роботом
+    return;
 
   const key = cx + ',' + cy;
   if (field.field[key] === 'X') {
@@ -711,7 +885,6 @@ btnPasteField.addEventListener('click', function () {
     try {
       const normalized = parseFieldText(text);
       field = new Field(normalized);
-      compileCode();
       initMachine();
       saveToStorage();
       statusDiv.textContent = 'Поле вставлено';
@@ -734,23 +907,21 @@ btnPasteField.addEventListener('click', function () {
 
 /* ---------- Автосохранение ---------- */
 let saveTimeout = null;
-function scheduleSave() {
+function scheduleSave()
+{
+  if (codeArea.readOnly)
+    return;
   clearTimeout(saveTimeout);
-  saveTimeout = setTimeout(saveToStorage, 400);
+  saveTimeout = setTimeout(saveToStorage, AUTOSAVE_PERIOD);
 }
 codeArea.addEventListener('input', scheduleSave);
 
 /* ---------- Инициализация ---------- */
 function init() {
   const fieldText = loadFromStorage();
-  try {
-    compileCode();
-  } catch (e) {
-    statusDiv.textContent = 'Ошибка в программе: ' + e.message;
-    statusDiv.classList.add('error');
-    code = new Code('');
-    renderCodeLines();
-  }
+
+  compileCode();
+
   try {
     field = new Field(fieldText);
   } catch (e) {
@@ -758,6 +929,7 @@ function init() {
     statusDiv.classList.add('error');
     field = new Field(defaultField);
   }
+
   try {
     initMachine();
   } catch (e) {

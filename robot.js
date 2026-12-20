@@ -272,7 +272,7 @@ const btnStep = document.getElementById('btnStep');
 const btnReset = document.getElementById('btnReset');
 const btnCopyField = document.getElementById('btnCopyField');
 const btnPasteField = document.getElementById('btnPasteField');
-const btnRotate = document.getElementById('btnRotate');
+const btnBonus = document.getElementById('btnBonus');
 const btnFast = document.getElementById('btnFast');
 
 let code = null;
@@ -330,8 +330,7 @@ function fieldToText() {
       const x = Number(parts[0]), y = Number(parts[1]);
       grid[y][x] = 'X';
     }
-    const activeBonuses = M ? M.bonuses : field.bonuses;
-    for (const b of activeBonuses) grid[b.y][b.x] = 'O';
+    for (const b of field.bonuses) grid[b.y][b.x] = 'O';
     if (field.finish) grid[field.finish.y][field.finish.x] = 'E';
     if (field.start) grid[field.start.y][field.start.x] = 'S';
   }
@@ -701,15 +700,50 @@ function doReset()
 
 btnReset.addEventListener('click', doReset);
 
-btnRotate.addEventListener('click', function () {
-  if (!M) return;
-  const ndx = -M.dirY, ndy = M.dirX;
-  M.dirX = ndx; M.dirY = ndy;
-  lastRobotPos = { x: M.x, y: M.y, dx: M.dirX, dy: M.dirY };
-  drawField();
-  updateStatus();
-  saveToStorage();
+let bonusMode = false;
+
+function resetBonusMode() {
+  if (bonusMode) {
+    bonusMode = false;
+    btnBonus.classList.remove('active');
+  }
+}
+
+btnBonus.addEventListener('click', function () {
+  bonusMode = !bonusMode;
+  btnBonus.classList.toggle('active', bonusMode);
 });
+
+
+function addBonusByClick(mx, my) {
+  if (!bonusMode)
+    return;
+
+  const cx = Math.floor(mx / CELL);
+  const cy = Math.floor(my / CELL);
+
+  if (cx >= 0 && cy >= 0 && cx < field.width && cy < field.height) {
+    const key = cx + ',' + cy;
+
+    // нельзя ставить бонус на стену и на клетку робота
+    if (field.field[key] !== 'X' && !(M.x === cx && M.y === cy))
+    {
+      const exists = field.bonuses.some(b => b.x === cx && b.y === cy);
+      if (exists) {
+        field.bonuses = field.bonuses.filter(b => !(b.x === cx && b.y === cy));
+        if (M) M.bonuses = M.bonuses.filter(b => !(b.x === cx && b.y === cy));
+      }
+      if (!exists) {
+        field.bonuses.push({ x: cx, y: cy });
+        if (M) M.bonuses.push({ x: cx, y: cy });
+      }
+      drawField();
+      saveToStorage();
+    }
+  }
+
+  resetBonusMode();
+}
 
 /* ---------- Попадание в робота ---------- */
 function pointInRobot(mx, my) {
@@ -727,9 +761,18 @@ canvas.addEventListener('mousedown', function (ev) {
   if (!M || ev.button !== 0)
     return;
 
+  // если document-слушатель сработает раньше канвасного, то клик по канвасу сначала сбросит режим бонусов
+  if (bonusMode && ev.target !== canvas && ev.target !== btnBonus) {
+    resetBonusMode();
+  }
+
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left;
   const my = ev.clientY - rect.top;
+
+  if (addBonusByClick(mx, my))
+    return;
+
   if (pointInRobot(mx, my)) {
     clickCandidate = { x: mx, y: my };
   }
@@ -802,6 +845,8 @@ canvas.addEventListener('mouseup', function (ev) {
   if (!M || !clickCandidate)
     return;
 
+  resetBonusMode();
+
   if (dragState) {
     dragState = null;
     canvas.style.cursor = 'pointer';
@@ -834,6 +879,8 @@ canvas.addEventListener('contextmenu', function (ev) {
   ev.preventDefault();
   if (!M)
     return;
+
+  resetBonusMode();
 
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left;

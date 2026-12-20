@@ -277,6 +277,7 @@ const btnFast = document.getElementById('btnFast');
 
 let code = null;
 let codeDirty = false;
+let codeError = null;
 let field = null;
 let M = null;
 let playbackOn = false;
@@ -560,10 +561,21 @@ function updateHighlight() {
 /* ---------- Статус ---------- */
 function updateStatus() {
   statusDiv.classList.remove('error', 'finish');
-  if (!M) { statusDiv.textContent = 'Готов'; return; }
-  statusDiv.textContent = M.debugStatus();
-  if (M.errorMessage) statusDiv.classList.add('error');
-  else if (!M.isRunning && !M.errorMessage) statusDiv.classList.add('finish');
+  if (!M) {
+    statusDiv.textContent = 'Готов'; return;
+  }
+
+  if (codeError) {
+    statusDiv.textContent = codeError;
+    statusDiv.classList.add('error');
+  } else {
+    statusDiv.textContent = M.debugStatus();
+    if (M.errorMessage)
+      statusDiv.classList.add('error');
+    else if (!M.isRunning && !M.errorMessage)
+      statusDiv.classList.add('finish');
+  }
+
   counterSpan.textContent = M.bonusScore;
 }
 
@@ -585,14 +597,15 @@ function updateTrace() {
 
 /* ---------- Инициализация ВМ ---------- */
 function compileCode() {
+  codeError = null
   try {
     code = new Code(codeArea.value);
+    codeDirty = false
   } catch(e) {
-    statusDiv.textContent = 'Ошибка в программе: ' + e.message;
-    statusDiv.classList.add('error');
+    codeError = 'Ошибка в программе: ' + e.message
     code = new Code('');
   }
-  codeDirty = false
+
   hilitedLine = null;
   renderCodeLines();
 }
@@ -711,11 +724,18 @@ function pointInRobot(mx, my) {
 let dragState = null; // {offsetX, offsetY} — смещение точки захвата от центра робота
 
 canvas.addEventListener('mousedown', function (ev) {
-  if (!M || ev.button !== 0) return;
+  if (!M || ev.button !== 0)
+    return;
+
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left;
   const my = ev.clientY - rect.top;
-  if (!pointInRobot(mx, my)) return;
+  if (pointInRobot(mx, my)) {
+    clickCandidate = { x: mx, y: my };
+  }
+  else {
+    return;
+  }
 
   // запоминаем смещение курсора относительно центра робота,
   // чтобы при перетаскивании робот не "прыгал" под курсор
@@ -764,16 +784,6 @@ canvas.addEventListener('mousemove', function (ev) {
   updateStatus();
 });
 
-canvas.addEventListener('mouseup', function (ev) {
-  if (!dragState) return;
-  dragState = null;
-  canvas.style.cursor = 'pointer';
-  if (M) {
-    // сохраняем новое положение робота в localStorage
-    saveToStorage();
-  }
-});
-
 // если курсор ушёл с канваса — тоже завершаем перетаскивание
 canvas.addEventListener('mouseleave', function () {
   if (dragState) {
@@ -788,20 +798,19 @@ canvas.addEventListener('mouseleave', function () {
 // Чтобы отличить клик от перетаскивания, запоминаем позицию на mousedown.
 let clickCandidate = null;
 
-canvas.addEventListener('mousedown', function (ev) {
-  if (!M || ev.button !== 0)
+canvas.addEventListener('mouseup', function (ev) {
+  if (!M || !clickCandidate)
     return;
 
-  const rect = canvas.getBoundingClientRect();
-  const mx = ev.clientX - rect.left;
-  const my = ev.clientY - rect.top;
-  if (pointInRobot(mx, my)) {
-    clickCandidate = { x: mx, y: my };
+  if (dragState) {
+    dragState = null;
+    canvas.style.cursor = 'pointer';
+    if (M) {
+      // сохраняем новое положение робота в localStorage
+      saveToStorage();
+    }
   }
-});
 
-canvas.addEventListener('mouseup', function (ev) {
-  if (!M || !clickCandidate) return;
   const rect = canvas.getBoundingClientRect();
   const mx = ev.clientX - rect.left;
   const my = ev.clientY - rect.top;
@@ -812,7 +821,7 @@ canvas.addEventListener('mouseup', function (ev) {
     const ndx = -M.dirY, ndy = M.dirX;
     M.dirX = ndx; M.dirY = ndy;
     lastRobotPos = { x: M.x, y: M.y, dx: M.dirX, dy: M.dirY };
-    field.startDir = [this.dirX, this.dirY]
+    field.startDir = [M.dirX, M.dirY]
     drawField();
     updateStatus();
     saveToStorage();
@@ -842,8 +851,11 @@ canvas.addEventListener('contextmenu', function (ev) {
   } else {
     field.field[key] = 'X';
     field.bonuses = field.bonuses.filter(b => !(b.x === cx && b.y === cy));
-    if (field.start && field.start.x === cx && field.start.y === cy) field.start = null;
-    if (field.finish && field.finish.x === cx && field.finish.y === cy) field.finish = null;
+
+    if (field.start && field.start.x === cx && field.start.y === cy)
+      field.start = null;
+    if (field.finish && field.finish.x === cx && field.finish.y === cy)
+      field.finish = null;
   }
   if (field.start) {
     M = new Machine(code, field);
